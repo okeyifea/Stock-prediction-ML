@@ -2,6 +2,8 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 
+TARGET_HORIZON_DAYS = 3
+
 FEATURE_COLS = [
     "sma_5","sma_10","sma_20","sma_50",
     "ema_5","ema_10","ema_20",
@@ -68,7 +70,8 @@ def build_features(df):
     d["ret_vol_5"]  = d["daily_ret"].rolling(5).std()
     d["ret_vol_20"] = d["daily_ret"].rolling(20).std()
 
-    d["target"] = (d["close"].shift(-1) > d["close"]).astype(int)
+    future_close = d["close"].shift(-TARGET_HORIZON_DAYS)
+    d["target"] = np.where(future_close.notna(), (future_close > d["close"]).astype(int), np.nan)
     d.dropna(inplace=True)
     d.reset_index(drop=True, inplace=True)
     return d

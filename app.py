@@ -6,8 +6,8 @@ import numpy as np
 
 # ── Module Imports ────────────────────────────────────────────
 from data_loader import fetch_data
-from features import build_features, FEATURE_COLS
-from models import train_models
+from features import build_features, FEATURE_COLS, TARGET_HORIZON_DAYS
+from models import train_models, generate_swing_signal
 from plots import (
     plot_candlestick, plot_rsi, plot_macd, plot_metrics_bar,
     plot_f1_ranking, plot_confusion_matrix, plot_feature_importance, plot_price_history
@@ -90,6 +90,8 @@ if "y_true"    not in st.session_state: st.session_state.y_true    = None
 if "all_preds" not in st.session_state: st.session_state.all_preds = None
 if "df"        not in st.session_state: st.session_state.df        = None
 if "ticker"    not in st.session_state: st.session_state.ticker    = "AAPL"
+if "signal"    not in st.session_state: st.session_state.signal    = None
+if "thresholds" not in st.session_state: st.session_state.thresholds = None
 
 
 # ═══════════════════════════════════════════════════════
@@ -99,7 +101,7 @@ with st.sidebar:
     st.markdown("""
     <div style='padding: 0 0 1rem 0;'>
       <div style='font-size:22px; font-weight:700; color:#e8edf8; letter-spacing:-0.02em;'>📈 StockML</div>
-      <div style='font-size:12px; color:#6b7a99; margin-top:2px;'>Multi-Model Prediction Dashboard</div>
+    <div style='font-size:12px; color:#6b7a99; margin-top:2px;'>Multi-Model Stock Prediction Dashboard</div>
     </div>
     """, unsafe_allow_html=True)
     st.divider()
@@ -107,12 +109,41 @@ with st.sidebar:
     st.markdown("**Stock Configuration**")
     ticker_options = {
         "Apple (AAPL)": "AAPL",
-        "Google (GOOGL)": "GOOGL",
+        "Amazon (AMZN)": "AMZN",
+        "AMD (AMD)": "AMD",
+        "Alibaba (BABA)": "BABA",
+        "Bank of America (BAC)": "BAC",
+        "Coca-Cola (KO)": "KO",
+        "Ford (F)": "F",
+        "Google (GOOG)": "GOOG",
+        "Intel (INTC)": "INTC",
+        "JPMorgan (JPM)": "JPM",
+        "Meta (META)": "META",
         "Microsoft (MSFT)": "MSFT",
+        "Netflix (NFLX)": "NFLX",
+        "NVIDIA (NVDA)": "NVDA",
+        "Palantir (PLTR)": "PLTR",
+        "Pfizer (PFE)": "PFE",
+        "Shopify (SHOP)": "SHOP",
         "Tesla (TSLA)": "TSLA",
+        "Uber (UBER)": "UBER",
+        "Walmart (WMT)": "WMT",
+        "Zenith Bank (ZENITHBANK.LAG)": "ZENITHBANK.LAG",
+        "GTCO (GTCO.LAG)": "GTCO.LAG",
+        "Dangote Sugar (DANGSUGAR.LAG)": "DANGSUGAR.LAG",
+        "Airtel Africa (AIRTELAFRI.LAG)": "AIRTELAFRI.LAG",
+        "Access Holdings (ACCESSCORP.LAG)": "ACCESSCORP.LAG",
+        "FBN Holdings (FBNH.LAG)": "FBNH.LAG",
+        "Seplat Energy (SEPLAT.LAG)": "SEPLAT.LAG",
         "Reliance (RELIANCE.NS)": "RELIANCE.NS",
+        "HDFC Bank (HDFCBANK.NS)": "HDFCBANK.NS",
+        "ICICI Bank (ICICIBANK.NS)": "ICICIBANK.NS",
+        "State Bank of India (SBIN.NS)": "SBIN.NS",
         "TCS (TCS.NS)": "TCS.NS",
         "Infosys (INFY.NS)": "INFY.NS",
+        "Wipro (WIPRO.NS)": "WIPRO.NS",
+        "Bharti Airtel (BHARTIARTL.NS)": "BHARTIARTL.NS",
+        "Larsen & Toubro (LT.NS)": "LT.NS",
         "Custom Ticker": "__custom__",
     }
     ticker_choice = st.selectbox("Select Stock", list(ticker_options.keys()))
@@ -153,6 +184,7 @@ with st.sidebar:
     2. Choose time period<br>
     3. Pick models to compare<br>
     4. Click Run Pipeline<br><br>
+    Target = next {TARGET_HORIZON_DAYS}-day direction<br>
     Data via Yahoo Finance (yfinance)
     </div>
     """, unsafe_allow_html=True)
@@ -165,14 +197,14 @@ with st.sidebar:
 # ── Header ────────────────────────────────────────────
 st.markdown(f"""
 <div style='margin-bottom: 1.5rem;'>
-  <div style='font-size:30px; font-weight:700; color:#e8edf8; letter-spacing:-0.03em; line-height:1.2;'>
-    Stock Direction Prediction
+  <div style='margin-top:20px; font-size:30px; font-weight:700; color:#e8edf8; letter-spacing:-0.03em; line-height:1.2;'>
+    {TARGET_HORIZON_DAYS}-Day Stock Direction Prediction
   </div>
   <div style='font-size:14px; color:#6b7a99; margin-top:6px;'>
     <span class='pill pill-blue'>7 Models</span>
     <span class='pill pill-green'>34 Features</span>
     <span class='pill pill-orange'>TimeSeriesSplit CV</span>
-    <span class='pill pill-purple'>Binary Classification</span>
+    <span class='pill pill-purple'>{TARGET_HORIZON_DAYS}-Day Binary Classification</span>
   </div>
 </div>
 """, unsafe_allow_html=True)
@@ -187,6 +219,12 @@ if run_btn:
             df_raw, err = fetch_data(ticker, period)
 
         if err:
+            st.session_state.df = None
+            st.session_state.results = None
+            st.session_state.y_true = None
+            st.session_state.all_preds = None
+            st.session_state.signal = None
+            st.session_state.thresholds = None
             st.error(err)
         else:
             st.session_state.ticker = ticker
@@ -194,11 +232,19 @@ if run_btn:
                 df_feat = build_features(df_raw)
             st.session_state.df = df_feat
 
-            results, y_true, all_preds = train_models(df_feat, n_splits, n_est, selected_models)
+            results, y_true, all_preds, thresholds = train_models(df_feat, n_splits, n_est, selected_models)
+            best_model = results.iloc[0]["Model"]
+            signal = generate_swing_signal(df_feat, best_model, n_est, thresholds[best_model])
             st.session_state.results   = results
             st.session_state.y_true    = y_true
             st.session_state.all_preds = all_preds
-            st.success(f"✅ Pipeline complete! Best model: **{results.iloc[0]['Model']}** (F1 = {results.iloc[0]['F1 Score']})")
+            st.session_state.thresholds = thresholds
+            st.session_state.signal    = signal
+            st.success(
+                f"✅ Pipeline complete! Best model: **{best_model}** "
+                f"(F1 = {results.iloc[0]['F1 Score']}, threshold = {thresholds[best_model]:.2f}) "
+                f"| Swing signal: **{signal['signal']}**"
+            )
 
 
 # ═══════════════════════════════════════════════════════
@@ -233,9 +279,9 @@ with tab1:
             st.metric("Total Rows", f"{len(df):,}")
         with col2:
             up_pct = df["target"].mean() * 100
-            st.metric("UP Days", f"{up_pct:.1f}%")
+            st.metric(f"{TARGET_HORIZON_DAYS}D UP Windows", f"{up_pct:.1f}%")
         with col3:
-            st.metric("DOWN Days", f"{100-up_pct:.1f}%")
+            st.metric(f"{TARGET_HORIZON_DAYS}D DOWN Windows", f"{100-up_pct:.1f}%")
         with col4:
             st.metric("Features", f"{len(FEATURE_COLS)}")
         with col5:
@@ -243,15 +289,68 @@ with tab1:
             ann_vol = returns.std() * np.sqrt(252) * 100
             st.metric("Annual Volatility", f"{ann_vol:.1f}%")
 
+        if st.session_state.signal is not None:
+            signal = st.session_state.signal
+            st.markdown("<br>", unsafe_allow_html=True)
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric(" Signal", signal["signal"], f"{signal['confidence']*100:.1f}% confidence")
+            s2.metric("Predicted Move", signal["prediction"], f"Up prob {signal['prob_up']*100:.1f}%")
+            s3.metric("Latest Close", f"${signal['last_close']:.2f}")
+            s4.metric("Signal Strength", f"{signal['expected_move_pct']:.1f}% vs threshold")
+
+            l1, l2, l3, l4 = st.columns(4)
+            l1.metric("Entry", f"${signal['entry_price']:.2f}")
+            l2.metric("Stop Loss", f"${signal['stop_loss']:.2f}")
+            l3.metric("Take Profit", f"${signal['take_profit']:.2f}")
+            l4.metric("Risk/Reward", f"{signal['risk_reward_ratio']:.2f}R")
+
+            signal_colors = {
+                "BUY": ("#34d399", "rgba(52,211,153,0.12)"),
+                "SELL": ("#f87171", "rgba(248,113,113,0.12)"),
+                "HOLD": ("#fbbf24", "rgba(251,191,36,0.12)"),
+            }
+            signal_color, signal_bg = signal_colors.get(signal["signal"], ("#38bdf8", "rgba(56,189,248,0.12)"))
+            st.markdown(
+                f"""
+                <div class='info-card' style='border-color:{signal_bg};'>
+                  <div style='display:flex; justify-content:space-between; gap:1rem; align-items:center; flex-wrap:wrap;'>
+                    <div>
+                      <div style='font-size:12px; color:#6b7a99; text-transform:uppercase; letter-spacing:0.08em;'>Next Session Swing Setup</div>
+                      <div style='font-size:28px; font-weight:700; color:{signal_color}; margin-top:4px;'>{signal["signal"]}</div>
+                      <div style='font-size:13px; color:#8b9ab5; margin-top:6px;'>
+                        Best model <b>{signal["model"]}</b> forecasts a <b>{signal["prediction"]}</b> move over the next
+                        {TARGET_HORIZON_DAYS} sessions after {signal["signal_date"].strftime("%Y-%m-%d")} with
+                        {signal["confidence"]*100:.1f}% confidence.
+                      </div>
+                      <div style='font-size:13px; color:#8b9ab5; margin-top:8px; line-height:1.8;'>
+                        Entry: <b>${signal["entry_price"]:.2f}</b> |
+                        Stop: <b>${signal["stop_loss"]:.2f}</b> |
+                        Target: <b>${signal["take_profit"]:.2f}</b> |
+                        ATR: <b>${signal["atr"]:.2f}</b> |
+                        Tuned threshold: <b>{signal["decision_threshold"]:.2f}</b>
+                      </div>
+                    </div>
+                    <div style='font-size:13px; color:#6b7a99; line-height:1.8; max-width:420px;'>
+                      BUY = probability clears the tuned threshold plus a small buffer.<br>
+                      SELL = probability falls below the tuned threshold minus a small buffer.<br>
+                      HOLD = prediction is too close to neutral for a clean swing setup.<br>
+                      Stops use 1.5x ATR and targets use 3.0x ATR.
+                    </div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
         st.markdown("<br>", unsafe_allow_html=True)
 
         st.plotly_chart(plot_price_history(df, ticker_name), use_container_width=True)
 
         st.markdown('<div class="section-title" style="font-size:16px;">Raw Data Preview</div>', unsafe_allow_html=True)
         preview = df[["date","open","high","low","close","volume","target"]].tail(10).copy()
-        preview["target"] = preview["target"].map({1: "⬆ UP", 0: "⬇ DOWN"})
+        preview["target"] = preview["target"].map({1: f"⬆ {TARGET_HORIZON_DAYS}D UP", 0: f"⬇ {TARGET_HORIZON_DAYS}D DOWN"})
         st.dataframe(preview.style.map(
-            lambda v: "color:#34d399" if v=="⬆ UP" else ("color:#f87171" if v=="⬇ DOWN" else ""),
+            lambda v: "color:#34d399" if str(v).startswith("⬆") else ("color:#f87171" if str(v).startswith("⬇") else ""),
             subset=["target"]
         ), use_container_width=True, hide_index=True)
 
@@ -303,12 +402,13 @@ with tab3:
         with c2:
             st.markdown('<div style="height:20px"></div>', unsafe_allow_html=True)
             st.markdown('<div class="section-title" style="font-size:16px; margin-bottom:1rem;">Full Metrics Table</div>', unsafe_allow_html=True)
-            display_df = results.drop(columns=["_preds"]).copy()
+            display_df = results.drop(columns=["_preds", "_probas"]).copy()
             for col in ["Accuracy","Precision","Recall","F1 Score","ROC-AUC"]:
                 display_df[col] = display_df[col].apply(lambda x: f"{x:.4f}")
+            display_df["Threshold"] = display_df["Threshold"].apply(lambda x: f"{x:.2f}")
             st.dataframe(display_df, use_container_width=True, hide_index=True)
 
-        csv = results.drop(columns=["_preds"]).to_csv(index=False)
+        csv = results.drop(columns=["_preds", "_probas"]).to_csv(index=False)
         st.download_button(
             "⬇ Download Metrics as CSV",
             csv,
@@ -377,3 +477,7 @@ with tab5:
           </div>
         </div>
         """, unsafe_allow_html=True)
+
+
+
+
